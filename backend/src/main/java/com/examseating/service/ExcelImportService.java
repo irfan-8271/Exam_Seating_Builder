@@ -7,9 +7,11 @@ import com.examseating.dto.ImportPreview.IdentityOption;
 import com.examseating.dto.ImportResult;
 import com.examseating.entity.Bench;
 import com.examseating.entity.ExamRoom;
+import com.examseating.entity.RosterBatch;
 import com.examseating.entity.Student;
 import com.examseating.entity.StudentAttributes;
 import com.examseating.repository.ExamRoomRepository;
+import com.examseating.repository.RosterBatchRepository;
 import com.examseating.repository.StudentRepository;
 import com.examseating.tenancy.TenantSupport;
 import lombok.RequiredArgsConstructor;
@@ -49,7 +51,6 @@ import java.util.Set;
  * {@link Student#getAttributes()} — nothing is silently remapped or merged.</p>
  */
 @Service
-@RequiredArgsConstructor
 public class ExcelImportService {
 
     private final StudentRepository studentRepository;
@@ -58,6 +59,38 @@ public class ExcelImportService {
     private final TenantSupport tenant;
     private final QuotaService quotas;
     private final StudentIdentityService identityService;
+    private RosterBatchRepository rosterBatchRepository;
+
+    public ExcelImportService(StudentRepository studentRepository,
+                              ExamRoomRepository examRoomRepository,
+                              TransactionTemplate transactionTemplate,
+                              TenantSupport tenant,
+                              QuotaService quotas,
+                              StudentIdentityService identityService) {
+        this(studentRepository, examRoomRepository, transactionTemplate, tenant, quotas, identityService, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ExcelImportService(StudentRepository studentRepository,
+                              ExamRoomRepository examRoomRepository,
+                              TransactionTemplate transactionTemplate,
+                              TenantSupport tenant,
+                              QuotaService quotas,
+                              StudentIdentityService identityService,
+                              RosterBatchRepository rosterBatchRepository) {
+        this.studentRepository = studentRepository;
+        this.examRoomRepository = examRoomRepository;
+        this.transactionTemplate = transactionTemplate;
+        this.tenant = tenant;
+        this.quotas = quotas;
+        this.identityService = identityService;
+        this.rosterBatchRepository = rosterBatchRepository;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRosterBatchRepository(RosterBatchRepository rosterBatchRepository) {
+        this.rosterBatchRepository = rosterBatchRepository;
+    }
 
     private final DataFormatter formatter = new DataFormatter();
 
@@ -107,10 +140,17 @@ public class ExcelImportService {
     }
 
     public ImportResult importStudents(InputStream input) throws IOException {
-        return importStudents(input, List.of());
+        return importStudents(input, List.of(), null, null);
     }
 
     public ImportResult importStudents(InputStream input, List<String> identityAttributes) throws IOException {
+        return importStudents(input, identityAttributes, null, null);
+    }
+
+    public ImportResult importStudents(InputStream input,
+                                        List<String> identityAttributes,
+                                        String batchName,
+                                        String originalFileName) throws IOException {
         ParsedSheet sheet = parseStudentSheet(input);
         IdentityChoice choice = resolveIdentity(sheet, identityAttributes);
 
@@ -118,6 +158,27 @@ public class ExcelImportService {
         List<String> errors = new ArrayList<>();
         List<String> notes = new ArrayList<>(choice.notes());
         Set<String> seen = new HashSet<>();
+
+        String resolvedBatchName = (batchName != null && !batchName.isBlank())
+                ? batchName.trim()
+                : (originalFileName != null && !originalFileName.isBlank()
+                        ? cleanFileName(originalFileName)
+                        : "Roster Batch " + ((rosterBatchRepository != null && tenant != null && tenant.currentId() != null)
+                                ? rosterBatchRepository.findByInstitutionIdOrderByCreatedAtDesc(tenant.currentId()).size() + 1
+                                : 1));
+
+        RosterBatch batch = null;
+        if (rosterBatchRepository != null) {
+            batch = RosterBatch.builder()
+                    .institutionId(tenant != null ? tenant.currentId() : null)
+                    .name(resolvedBatchName)
+                    .originalFileName(originalFileName)
+                    .studentCount(0)
+                    .build();
+            batch = rosterBatchRepository.save(batch);
+        }
+        final Long batchId = batch != null ? batch.getId() : null;
+
         int imported = 0;
         int total = 0;
         for (int i = 0; i < sheet.rows().size(); i++) {
@@ -126,8 +187,11 @@ public class ExcelImportService {
             try {
                 rejectUnreliableNumbers(sheet, i, choice.attributes());
                 Student student = buildStudent(sheet, row, choice.attributes());
+                student.setRosterBatchId(batchId);
                 validateStudent(student);
-                tenant.stamp(student);
+                if (tenant != null) {
+                    tenant.stamp(student);
+                }
                 String key = identityService.identityKey(student, choice.attributes());
                 if (key == null) {
                     throw new IllegalArgumentException("this row cannot be identified — "
@@ -144,14 +208,29 @@ public class ExcelImportService {
                 errors.add("Row " + (i + 2) + ": " + friendlyMessage(ex));
             }
         }
+        if (batch != null) {
+            batch.setStudentCount(imported);
+            rosterBatchRepository.save(batch);
+        }
         Map<String, String> columnLabels = new LinkedHashMap<>();
         for (SheetColumn col : sheet.columns()) {
             if (!StudentAttributes.NAME.equals(col.key())) {
                 columnLabels.put(col.key(), col.title());
             }
         }
-        identityService.recordColumnLabels(columnLabels);
-        return ImportResult.of(total, imported, errors, notes);
+        identityService.recordColumnLabels(batchId, columnLabels);
+        return ImportResult.of(total, imported, errors, notes, batchId, resolvedBatchName);
+    }
+
+    private static String cleanFileName(String name) {
+        if (name == null || name.isBlank()) return "Roster Batch";
+        int lastSlash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        String base = lastSlash >= 0 ? name.substring(lastSlash + 1) : name;
+        int dot = base.lastIndexOf('.');
+        if (dot > 0) {
+            base = base.substring(0, dot);
+        }
+        return base.trim();
     }
 
     private static void rejectUnreliableNumbers(ParsedSheet sheet, int rowIndex, List<String> identity) {

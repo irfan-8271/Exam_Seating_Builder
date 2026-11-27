@@ -21,7 +21,11 @@ public final class CohortRequests {
     public record ConfigureCohortRequest(
             List<String> attributes,
             List<String> values,
-            String groupAttribute) {
+            String groupAttribute,
+            Long batchId) {
+        public ConfigureCohortRequest(List<String> attributes, List<String> values, String groupAttribute) {
+            this(attributes, values, groupAttribute, null);
+        }
     }
 
     /**
@@ -30,7 +34,11 @@ public final class CohortRequests {
     public record PreviewCohortRequest(
             List<String> attributes,
             List<String> values,
-            String groupAttribute) {
+            String groupAttribute,
+            Long batchId) {
+        public PreviewCohortRequest(List<String> attributes, List<String> values, String groupAttribute) {
+            this(attributes, values, groupAttribute, null);
+        }
     }
 
     /**
@@ -41,6 +49,10 @@ public final class CohortRequests {
      */
     public record DeleteCohortRequest(
             List<String> attributes,
-            List<String> values) {
+            List<String> values,
+            Long batchId) {
+        public DeleteCohortRequest(List<String> attributes, List<String> values) {
+            this(attributes, values, null);
+        }
     }
 }

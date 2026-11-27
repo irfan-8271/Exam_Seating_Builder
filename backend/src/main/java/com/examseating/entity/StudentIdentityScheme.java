@@ -6,10 +6,10 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
-import jakarta.persistence.UniqueConstraint;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Per-institution dynamic roster schema configuration:
+ * Per-institution or per-batch dynamic roster schema configuration:
  * <ul>
  *   <li>{@link #attributes} — single or composite attributes uniquely identifying a student</li>
  *   <li>{@link #classmateAttributes} — single or composite attributes defining classmates to separate</li>
@@ -35,8 +35,10 @@ import java.util.Map;
  */
 @Entity
 @Table(name = "student_identity_schemes",
-       uniqueConstraints = @UniqueConstraint(name = "uk_identity_scheme_institution",
-               columnNames = "institution_id"))
+       indexes = {
+           @Index(name = "idx_identity_scheme_institution", columnList = "institution_id"),
+           @Index(name = "idx_identity_scheme_batch", columnList = "institution_id, roster_batch_id")
+       })
 @Getter
 @Setter
 @NoArgsConstructor
@@ -52,6 +54,9 @@ public class StudentIdentityScheme implements TenantScoped {
 
     @Column(name = "institution_id")
     private Long institutionId;
+
+    @Column(name = "roster_batch_id")
+    private Long rosterBatchId;
 
     @Size(max = 120)
     @Column(name = "label", length = 120)

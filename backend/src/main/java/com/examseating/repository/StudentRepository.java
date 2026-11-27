@@ -16,6 +16,17 @@ public interface StudentRepository extends JpaRepository<Student, Long> {
     long countByInstitutionIdIsNull();
 
     List<Student> findByInstitutionId(Long institutionId);
+
+    List<Student> findByInstitutionIdAndRosterBatchId(Long institutionId, Long rosterBatchId);
+
+    long countByInstitutionIdAndRosterBatchId(Long institutionId, Long rosterBatchId);
+
+    /** Removes all students of one specific batch. */
+    @Modifying
+    @Transactional
+    @Query("DELETE FROM Student s WHERE s.institutionId = :id AND s.rosterBatchId = :batchId")
+    int deleteAllByInstitutionIdAndRosterBatchId(@Param("id") Long id, @Param("batchId") Long batchId);
+
     /** Removes every student of one institution. */
     @Modifying
     @Transactional

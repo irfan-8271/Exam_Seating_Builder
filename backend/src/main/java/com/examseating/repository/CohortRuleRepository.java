@@ -10,7 +10,21 @@ public interface CohortRuleRepository extends JpaRepository<CohortRule, Long> {
 
     List<CohortRule> findByInstitutionId(Long institutionId);
 
-    Optional<CohortRule> findByInstitutionIdAndScopeSignature(Long institutionId, String scopeSignature);
+    List<CohortRule> findByInstitutionIdAndRosterBatchId(Long institutionId, Long rosterBatchId);
+
+    Optional<CohortRule> findFirstByInstitutionIdAndScopeSignatureOrderByUpdatedAtDesc(Long institutionId, String scopeSignature);
+
+    default Optional<CohortRule> findByInstitutionIdAndScopeSignature(Long institutionId, String scopeSignature) {
+        return findFirstByInstitutionIdAndScopeSignatureOrderByUpdatedAtDesc(institutionId, scopeSignature);
+    }
+
+    Optional<CohortRule> findFirstByInstitutionIdAndRosterBatchIdAndScopeSignatureOrderByUpdatedAtDesc(Long institutionId, Long rosterBatchId, String scopeSignature);
+
+    default Optional<CohortRule> findByInstitutionIdAndRosterBatchIdAndScopeSignature(Long institutionId, Long rosterBatchId, String scopeSignature) {
+        return findFirstByInstitutionIdAndRosterBatchIdAndScopeSignatureOrderByUpdatedAtDesc(institutionId, rosterBatchId, scopeSignature);
+    }
 
     void deleteByInstitutionId(Long institutionId);
+
+    void deleteByInstitutionIdAndRosterBatchId(Long institutionId, Long rosterBatchId);
 }

@@ -4,11 +4,16 @@ import com.examseating.dto.IdentitySchemeView;
 import com.examseating.dto.ImportPreview;
 import com.examseating.dto.ImportResult;
 import com.examseating.dto.PageResponse;
+import com.examseating.dto.RosterBatchView;
 import com.examseating.dto.RosterSchemaView;
+import com.examseating.entity.RosterBatch;
 import com.examseating.entity.Student;
 import com.examseating.entity.StudentAttributes;
 import com.examseating.entity.StudentIdentityScheme;
 import com.examseating.exception.ResourceNotFoundException;
+import com.examseating.repository.CohortRuleRepository;
+import com.examseating.repository.RosterBatchRepository;
+import com.examseating.repository.StudentIdentitySchemeRepository;
 import com.examseating.repository.StudentRepository;
 import com.examseating.service.ExcelImportService;
 import com.examseating.service.QuotaService;
@@ -19,6 +24,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -53,6 +59,9 @@ public class StudentRestController {
     private final TenantSupport tenant;
     private final QuotaService quotas;
     private final StudentIdentityService identityService;
+    private final RosterBatchRepository rosterBatchRepository;
+    private final StudentIdentitySchemeRepository schemeRepository;
+    private final CohortRuleRepository cohortRuleRepository;
 
     /**
      * GET /api/v1/students — paged, searchable, dynamic-attribute-filterable collection.
@@ -61,12 +70,15 @@ public class StudentRestController {
     public PageResponse<Student> list(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size,
+            @RequestParam(required = false) Long batchId,
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String filterAttribute,
             @RequestParam(required = false) String filterValue,
             @RequestParam(required = false) String sortBy,
             @RequestParam(defaultValue = "asc") String direction) {
-        List<Student> students = tenant.visible(studentRepository.findAll());
+        List<Student> students = (batchId != null)
+                ? studentRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), batchId)
+                : tenant.visible(studentRepository.findAll());
 
         if (!isBlank(filterAttribute) && !isBlank(filterValue)) {
             String attr = StudentAttributes.normalize(filterAttribute);
@@ -221,6 +233,7 @@ public class StudentRestController {
     @PostMapping(value = "/imports", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasAnyRole('ADMIN', 'EXAM_CELL')")
     public ImportResult importExcel(@RequestParam("file") MultipartFile file,
+                                    @RequestParam(required = false) String batchName,
                                     @RequestParam(required = false) String identityAttributes,
                                     @RequestParam(required = false) String classmateAttributes,
                                     @RequestParam(required = false) String scopeAttribute) throws IOException {
@@ -229,18 +242,24 @@ public class StudentRestController {
         }
         List<String> identity = splitAttributes(identityAttributes);
         List<String> classmates = splitAttributes(classmateAttributes);
-        ImportResult result = excelImportService.importStudents(file.getInputStream(), identity);
+        ImportResult result = excelImportService.importStudents(
+                file.getInputStream(),
+                identity,
+                batchName,
+                file.getOriginalFilename());
+        Long batchId = result.batchId();
         if ((!classmates.isEmpty() || !isBlank(scopeAttribute)) && result.imported() > 0) {
-            List<String> idToSave = !identity.isEmpty() ? identity : identityService.currentAttributes();
+            List<String> idToSave = !identity.isEmpty() ? identity : identityService.currentAttributes(batchId);
             if (idToSave.isEmpty()) {
-                RosterSchemaView inspected = identityService.inspectSchema();
+                RosterSchemaView inspected = identityService.inspectSchema(batchId);
                 if (!inspected.suggestedIdentities().isEmpty()) {
                     idToSave = inspected.suggestedIdentities().get(0).attributes();
                 }
             }
             if (!idToSave.isEmpty()) {
                 identityService.saveScheme(
-                        null,
+                        batchId,
+                        result.batchName(),
                         idToSave,
                         null,
                         classmates.isEmpty() ? null : classmates,
@@ -248,6 +267,67 @@ public class StudentRestController {
             }
         }
         return result;
+    }
+
+    /** GET /api/v1/students/batches — lists all roster batches for current institution. */
+    @GetMapping("/batches")
+    @PreAuthorize("hasAnyRole('ADMIN', 'EXAM_CELL')")
+    @Transactional
+    public List<RosterBatchView> listBatches() {
+        Long instId = tenant.currentId();
+        List<RosterBatch> batches = rosterBatchRepository.findByInstitutionIdOrderByCreatedAtDesc(instId);
+        long unassigned = studentRepository.countByInstitutionIdAndRosterBatchId(instId, null);
+        if (unassigned > 0 && batches.isEmpty()) {
+            RosterBatch defBatch = RosterBatch.builder()
+                    .institutionId(instId)
+                    .name("Default Roster")
+                    .originalFileName("initial_roster.xlsx")
+                    .studentCount((int) unassigned)
+                    .build();
+            defBatch = rosterBatchRepository.save(defBatch);
+            final Long defId = defBatch.getId();
+            List<Student> allStudents = studentRepository.findByInstitutionId(instId);
+            for (Student s : allStudents) {
+                if (s.getRosterBatchId() == null) {
+                    s.setRosterBatchId(defId);
+                    studentRepository.save(s);
+                }
+            }
+            // Also link existing scheme and rules if any
+            schemeRepository.findByInstitutionId(instId).ifPresent(s -> {
+                if (s.getRosterBatchId() == null) {
+                    s.setRosterBatchId(defId);
+                    schemeRepository.save(s);
+                }
+            });
+            List<RosterBatch> updated = new ArrayList<>();
+            updated.add(defBatch);
+            batches = updated;
+        }
+        return batches.stream().map(b -> {
+            var scheme = identityService.currentScheme(b.getId()).orElse(null);
+            List<String> ids = scheme != null ? scheme.attributeList() : List.of();
+            List<String> classmates = scheme != null ? scheme.classmateAttributeList() : List.of();
+            int count = (int) studentRepository.countByInstitutionIdAndRosterBatchId(instId, b.getId());
+            return new RosterBatchView(b.getId(), b.getName(), b.getOriginalFileName(), count, ids, classmates, b.getCreatedAt());
+        }).toList();
+    }
+
+    /** DELETE /api/v1/students/batches/{batchId} — removes one roster batch, its students, scheme, and rules. */
+    @DeleteMapping("/batches/{batchId}")
+    @PreAuthorize("hasAnyRole('ADMIN', 'EXAM_CELL')")
+    @Transactional
+    public ResponseEntity<Void> deleteBatch(@PathVariable Long batchId) {
+        Long instId = tenant.currentId();
+        RosterBatch batch = rosterBatchRepository.findByIdAndInstitutionId(batchId, instId)
+                .orElseThrow(() -> new ResourceNotFoundException("Batch not found"));
+        studentRepository.deleteAllByInstitutionIdAndRosterBatchId(instId, batchId);
+        if (cohortRuleRepository != null) {
+            cohortRuleRepository.deleteByInstitutionIdAndRosterBatchId(instId, batchId);
+        }
+        schemeRepository.deleteByInstitutionIdAndRosterBatchId(instId, batchId);
+        rosterBatchRepository.delete(batch);
+        return ResponseEntity.noContent().build();
     }
 
     /** DELETE /api/v1/students/{id} — removes one student. */

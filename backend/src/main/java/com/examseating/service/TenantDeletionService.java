@@ -18,6 +18,7 @@ import com.examseating.repository.CohortRuleRepository;
 import com.examseating.repository.ExamRoomRepository;
 import com.examseating.repository.GenerationUsageRepository;
 import com.examseating.repository.InstitutionRepository;
+import com.examseating.repository.RosterBatchRepository;
 import com.examseating.repository.SeatingAllocationRepository;
 import com.examseating.repository.SeatingRoundRepository;
 import com.examseating.repository.StoredFileRepository;
@@ -81,6 +82,7 @@ public class TenantDeletionService {
     private final SeatingRoundRepository roundRepository;
     private final CohortRuleRepository cohortRuleRepository;
     private final StudentIdentitySchemeRepository schemeRepository;
+    private final RosterBatchRepository rosterBatchRepository;
     private final StoredFileRepository storedFileRepository;
     private final SubscriptionRepository subscriptionRepository;
     private final SubscriptionRequestRepository subscriptionRequestRepository;
@@ -271,6 +273,7 @@ public class TenantDeletionService {
         // These two report no count, so the preview's figures stand as the record.
         cohortRuleRepository.deleteByInstitutionId(institutionId);
         schemeRepository.deleteByInstitutionId(institutionId);
+        rosterBatchRepository.deleteByInstitutionId(institutionId);
         deleted += subscriptionRepository.deleteAllByInstitutionId(institutionId);
         deleted += subscriptionRequestRepository.deleteAllByInstitutionId(institutionId);
         deleted += generationUsageRepository.deleteAllByInstitutionId(institutionId);

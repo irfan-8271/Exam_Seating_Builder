@@ -73,6 +73,8 @@ export default function StudentsPage() {
   const [notice, setNotice] = useState(null)
   const [scheme, setScheme] = useState(null)
   const [rosterSchema, setRosterSchema] = useState(null)
+  const [batches, setBatches] = useState([])
+  const [selectedBatchId, setSelectedBatchId] = useState(null)
   const [showAdd, setShowAdd] = useState(false)
   const [showImport, setShowImport] = useState(false)
   const [editing, setEditing] = useState(null)
@@ -85,20 +87,27 @@ export default function StudentsPage() {
     setLoading(true)
     setError(null)
     try {
-      const [students, identity, schema] = await Promise.all([
-        studentApi.list({ page, size, q: search.trim() || undefined }),
+      const [students, identity, schema, batchList] = await Promise.all([
+        studentApi.list({
+          page,
+          size,
+          q: search.trim() || undefined,
+          batchId: selectedBatchId || undefined,
+        }),
         studentApi.identity().catch(() => null),
         studentApi.schema().catch(() => null),
+        studentApi.batches().catch(() => []),
       ])
       setData(students)
       setScheme(identity)
       setRosterSchema(schema)
+      setBatches(batchList || [])
     } catch (failure) {
       setError(failure.message)
     } finally {
       setLoading(false)
     }
-  }, [page, size, search])
+  }, [page, size, search, selectedBatchId])
 
   useEffect(() => {
     load()
@@ -107,18 +116,36 @@ export default function StudentsPage() {
   const loadCohorts = useCallback(async () => {
     setCohortsLoading(true)
     try {
-      const result = await cohortApi.overview().catch(() => null)
+      const result = await cohortApi.overview(selectedBatchId || undefined).catch(() => null)
       setCohorts(result)
     } catch {
       setCohorts(null)
     } finally {
       setCohortsLoading(false)
     }
-  }, [])
+  }, [selectedBatchId])
 
   useEffect(() => {
     loadCohorts()
   }, [loadCohorts])
+
+  async function handleDeleteBatch(batch) {
+    const ok = window.confirm(
+      `Delete roster "${batch.name}" and all ${batch.studentCount} student(s)?\n\nThis will also remove any seating allocations and rules for this roster. This cannot be undone.`,
+    )
+    if (!ok) return
+    try {
+      await studentApi.deleteBatch(batch.id)
+      setNotice(`Removed roster "${batch.name}".`)
+      if (selectedBatchId === batch.id) {
+        setSelectedBatchId(null)
+      }
+      load()
+      loadCohorts()
+    } catch (failure) {
+      setError(failure.message)
+    }
+  }
 
   async function clearIdentity() {
     try {
@@ -277,6 +304,65 @@ export default function StudentsPage() {
           </div>
         </Alert>
       ) : null}
+
+      {batches.length > 0 && (
+        <div
+          className="card"
+          style={{
+            marginBottom: 16,
+            padding: '0.75rem 1rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '0.75rem',
+            background: 'var(--color-bg-subtle, #f8fafc)',
+            border: '1px solid var(--color-border, #e2e8f0)',
+            borderRadius: '8px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <span
+              style={{
+                fontSize: '0.8125rem',
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+                color: 'var(--color-muted)',
+              }}
+            >
+              Rosters:
+            </span>
+            <button
+              type="button"
+              className={`btn btn--sm ${selectedBatchId === null ? 'btn--primary' : ''}`}
+              onClick={() => setSelectedBatchId(null)}
+            >
+              All Rosters ({batches.reduce((sum, b) => sum + (b.studentCount || 0), 0)})
+            </button>
+            {batches.map((b) => (
+              <div key={b.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+                <button
+                  type="button"
+                  className={`btn btn--sm ${selectedBatchId === b.id ? 'btn--primary' : ''}`}
+                  onClick={() => setSelectedBatchId(b.id)}
+                >
+                  {b.name} ({b.studentCount})
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--sm btn--danger"
+                  title={`Delete roster ${b.name}`}
+                  style={{ padding: '0.2rem 0.45rem', fontSize: '0.75rem', lineHeight: 1 }}
+                  onClick={() => handleDeleteBatch(b)}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="row row--between" style={{ marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
         <input
@@ -703,6 +789,7 @@ function StudentDialog({ title, student, scheme, rosterSchema, onClose, onSaved 
 function ImportDialog({ onClose, onImported }) {
   const fileRef = useRef(null)
   const [file, setFile] = useState(null)
+  const [batchName, setBatchName] = useState('')
   const [preview, setPreview] = useState(null)
   const [chosen, setChosen] = useState([])
   const [chosenClassmates, setChosenClassmates] = useState([])
@@ -719,10 +806,15 @@ function ImportDialog({ onClose, onImported }) {
     try {
       const data = await studentApi.preview(file)
       setPreview(data)
+      const availableCols = new Set((data.columns || []).map((c) => c.key))
+      const schemeMatchesFile = (data.currentScheme?.attributes || []).every((k) =>
+        availableCols.has(k),
+      )
+
       const suggested = data.suggestedIdentities || []
       const first = suggested.find((item) => item.unique) || suggested[0]
       setChosen(
-        data.currentScheme?.attributes?.length
+        schemeMatchesFile && data.currentScheme?.attributes?.length
           ? data.currentScheme.attributes
           : first
           ? first.attributes
@@ -731,8 +823,11 @@ function ImportDialog({ onClose, onImported }) {
 
       const suggestedGroups = data.suggestedClassmateGroups || []
       const firstGroup = suggestedGroups[0]
+      const schemeClassmatesMatch = (data.currentScheme?.classmateAttributes || []).every((k) =>
+        availableCols.has(k),
+      )
       setChosenClassmates(
-        data.currentScheme?.classmateAttributes?.length
+        schemeClassmatesMatch && data.currentScheme?.classmateAttributes?.length
           ? data.currentScheme.classmateAttributes
           : firstGroup
           ? firstGroup.attributes
@@ -762,23 +857,16 @@ function ImportDialog({ onClose, onImported }) {
     setError(null)
     setBusy(true)
     try {
-      const outcome = await studentApi.import(file, chosen, chosenClassmates, chosenScope || null)
+      const outcome = await studentApi.import(
+        file,
+        chosen,
+        chosenClassmates,
+        chosenScope || null,
+        batchName.trim() || undefined,
+      )
       setResult(outcome)
       if (!outcome.errors || outcome.errors.length === 0) {
-        const titleByKey = new Map(
-          (preview?.columns || []).map((col) => [col.key, col.title || col.key]),
-        )
-        if (chosen.length > 0) {
-          await studentApi
-            .saveIdentity({
-              label: chosen.map((k) => titleByKey.get(k) || k).join(' + '),
-              attributes: chosen,
-              classmateAttributes: chosenClassmates,
-              scopeAttribute: chosenScope || null,
-            })
-            .catch(() => {})
-        }
-        onImported(`Imported ${outcome.imported} of ${outcome.totalRows} students.`)
+        onImported(`Imported ${outcome.imported} of ${outcome.totalRows} students into "${outcome.batchName || 'Roster'}".`)
       }
     } catch (failure) {
       setError(failure.message)
@@ -842,7 +930,13 @@ function ImportDialog({ onClose, onImported }) {
                 type="file"
                 accept=".xlsx,.xls"
                 ref={fileRef}
-                onChange={(event) => setFile(event.target.files?.[0] || null)}
+                onChange={(event) => {
+                  const f = event.target.files?.[0] || null
+                  setFile(f)
+                  if (f && !batchName) {
+                    setBatchName(f.name.replace(/\.[^/.]+$/, ''))
+                  }
+                }}
               />
             </Field>
             <button type="submit" className="btn btn--primary" disabled={!file || busy}>
@@ -853,6 +947,20 @@ function ImportDialog({ onClose, onImported }) {
 
           {preview && (
             <>
+              <Field
+                label="Roster / Batch Name"
+                hint="Name this dataset to identify it in seating generation and reports (e.g. 2026 Entrance Test)"
+              >
+                <input
+                  type="text"
+                  className="input"
+                  value={batchName}
+                  onChange={(e) => setBatchName(e.target.value)}
+                  placeholder="e.g. 2026 Entrance Test"
+                  style={{ width: '100%', maxWidth: 420 }}
+                />
+              </Field>
+
               <h3 style={{ marginTop: 22 }}>
                 1. Unique Student ID ({preview.totalRows} rows)
               </h3>

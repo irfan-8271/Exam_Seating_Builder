@@ -2,16 +2,20 @@ package com.examseating.service;
 
 import com.examseating.dto.CohortView;
 import com.examseating.entity.CohortRule;
+import com.examseating.entity.RosterBatch;
 import com.examseating.entity.Student;
 import com.examseating.entity.StudentAttributes;
 import com.examseating.repository.CohortRuleRepository;
+import com.examseating.repository.RosterBatchRepository;
 import com.examseating.repository.StudentRepository;
 import com.examseating.tenancy.TenantSupport;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,6 +50,7 @@ public class CohortService {
     private final StudentRepository studentRepository;
     private final StudentIdentityService identityService;
     private final TenantSupport tenant;
+    private RosterBatchRepository rosterBatchRepository;
 
     public CohortService(CohortRuleRepository ruleRepository,
                          StudentRepository studentRepository,
@@ -57,14 +62,24 @@ public class CohortService {
         this.tenant = tenant;
     }
 
+    @Autowired
+    public void setRosterBatchRepository(RosterBatchRepository rosterBatchRepository) {
+        this.rosterBatchRepository = rosterBatchRepository;
+    }
+
     /** The institution's base classmate attributes (chosen at upload time). */
     @Transactional(readOnly = true)
     public List<String> baseClassmateAttributes() {
-        List<String> configured = identityService.currentClassmateAttributes();
+        return baseClassmateAttributes(null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> baseClassmateAttributes(Long rosterBatchId) {
+        List<String> configured = identityService.currentClassmateAttributes(rosterBatchId);
         if (!configured.isEmpty()) {
             return configured;
         }
-        return identityService.inspectSchema().suggestedClassmateGroups().stream()
+        return identityService.inspectSchema(rosterBatchId).suggestedClassmateGroups().stream()
                 .findFirst()
                 .map(group -> group.attributes())
                 .orElseGet(List::of);
@@ -86,7 +101,14 @@ public class CohortService {
      */
     @Transactional(readOnly = true)
     public List<CohortView> deriveBuckets(List<Student> students, List<String> baseAttributes) {
-        List<CohortRule> rules = ruleRepository.findByInstitutionId(tenant.currentId());
+        return deriveBuckets(students, baseAttributes, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CohortView> deriveBuckets(List<Student> students, List<String> baseAttributes, Long rosterBatchId, String batchName) {
+        List<CohortRule> rules = (rosterBatchId != null)
+                ? ruleRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), rosterBatchId)
+                : ruleRepository.findByInstitutionId(tenant.currentId());
 
         // 1. Group students by their base-attribute value tuple.
         Map<List<String>, List<Student>> grouped = new LinkedHashMap<>();
@@ -121,9 +143,6 @@ public class CohortService {
                 List<String> childKey = child.getKey();
                 finalBuckets.put(childKey, child.getValue());
                 refinementAttributeByBucket.put(childKey, attribute);
-                // Remember which base values were present, so a child of a
-                // Miscellaneous bucket (missing a base value) can still be labelled
-                // by the values it actually carries.
                 refinedChildLabels.put(childKey, childLabel(attribute, scopeValues, childKey));
             }
         }
@@ -151,9 +170,6 @@ public class CohortService {
             boolean hasMissing = displayValues.stream().anyMatch(v -> v == null || v.isBlank());
             String label;
             if (refined) {
-                // A refined bucket is named by the values it actually carries, so a
-                // child of Miscellaneous (missing a base value) is still named after
-                // the value it does have.
                 label = refinedChildLabels.getOrDefault(values, labelFor(attributes, displayValues, hasMissing));
             } else {
                 label = labelFor(attributes, displayValues, hasMissing);
@@ -169,7 +185,7 @@ public class CohortService {
             }
 
             views.add(new CohortView(label, displayValues, attributes, members.size(),
-                    refined, refinementAttribute, missing));
+                    refined, refinementAttribute, missing, rosterBatchId, batchName));
         }
 
         views.sort(Comparator
@@ -178,12 +194,56 @@ public class CohortService {
         return views;
     }
 
+    @Transactional(readOnly = true)
+    public List<CohortView> deriveMultiBatchBuckets(List<Student> students) {
+        if (students.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, RosterBatch> batchMap = new HashMap<>();
+        if (rosterBatchRepository != null && tenant.currentId() != null) {
+            for (RosterBatch b : rosterBatchRepository.findByInstitutionIdOrderByCreatedAtDesc(tenant.currentId())) {
+                batchMap.put(b.getId(), b);
+            }
+        }
+        Map<Long, List<Student>> byBatch = new LinkedHashMap<>();
+        for (Student s : students) {
+            Long bId = s.getRosterBatchId();
+            byBatch.computeIfAbsent(bId, k -> new ArrayList<>()).add(s);
+        }
+
+        List<CohortView> allViews = new ArrayList<>();
+        for (Map.Entry<Long, List<Student>> entry : byBatch.entrySet()) {
+            Long bId = entry.getKey();
+            List<Student> batchStudents = entry.getValue();
+            RosterBatch batch = bId != null ? batchMap.get(bId) : null;
+            String batchName = batch != null ? batch.getName() : (bId != null ? "Batch " + bId : null);
+            List<String> baseAttrs = baseClassmateAttributes(bId);
+            List<CohortView> batchViews = deriveBuckets(batchStudents, baseAttrs, bId, batchName);
+            allViews.addAll(batchViews);
+        }
+        allViews.sort(Comparator
+                .comparing((CohortView c) -> !MISCELLANEOUS.equalsIgnoreCase(c.label()))
+                .thenComparing(c -> c.batchName() == null ? "" : c.batchName().toLowerCase(Locale.ROOT))
+                .thenComparing(c -> c.label().toLowerCase(Locale.ROOT)));
+        return allViews;
+    }
+
     /** Preview of the buckets that would result from configuring a cohort inside a bucket. */
     @Transactional(readOnly = true)
     public List<CohortView> previewRefinement(List<Student> students,
                                                List<String> baseAttributes,
                                                List<String> scopeValues,
                                                String newAttribute) {
+        return previewRefinement(students, baseAttributes, scopeValues, newAttribute, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CohortView> previewRefinement(List<Student> students,
+                                               List<String> baseAttributes,
+                                               List<String> scopeValues,
+                                               String newAttribute,
+                                               Long rosterBatchId,
+                                               String batchName) {
         String normalized = StudentAttributes.normalize(newAttribute);
         if (normalized == null || normalized.isBlank()) {
             throw new IllegalArgumentException("Choose an attribute to configure the cohort with.");
@@ -209,7 +269,7 @@ public class CohortService {
             childKey.add(value);
             String label = childLabel(normalized, scopeValues, childKey);
             views.add(new CohortView(label, values, attributes, entry.getValue().size(),
-                    false, normalized, List.of()));
+                    false, normalized, List.of(), rosterBatchId, batchName));
         }
         views.sort(Comparator.comparing(c -> c.label().toLowerCase(Locale.ROOT)));
         return views;
@@ -221,6 +281,14 @@ public class CohortService {
      */
     @Transactional
     public void configureCohort(List<String> scopeAttributeKeys,
+                                List<String> scopeValues,
+                                String newAttribute) {
+        configureCohort(null, scopeAttributeKeys, scopeValues, newAttribute);
+    }
+
+    @Transactional
+    public void configureCohort(Long rosterBatchId,
+                                List<String> scopeAttributeKeys,
                                 List<String> scopeValues,
                                 String newAttribute) {
         String normalized = StudentAttributes.normalize(newAttribute);
@@ -238,10 +306,13 @@ public class CohortService {
             throw new IllegalArgumentException("The bucket to refine could not be identified.");
         }
         String signature = CohortRule.signatureOf(keys, scopeValues);
-        CohortRule rule = ruleRepository
-                .findByInstitutionIdAndScopeSignature(tenant.currentId(), signature)
-                .orElseGet(CohortRule::new);
+        CohortRule rule = (rosterBatchId != null)
+                ? ruleRepository.findByInstitutionIdAndRosterBatchIdAndScopeSignature(tenant.currentId(), rosterBatchId, signature)
+                        .orElseGet(CohortRule::new)
+                : ruleRepository.findByInstitutionIdAndScopeSignature(tenant.currentId(), signature)
+                        .orElseGet(CohortRule::new);
         rule.setInstitutionId(tenant.currentId());
+        rule.setRosterBatchId(rosterBatchId);
         rule.setScopeAttributeList(keys);
         rule.setScopeValueList(scopeValues == null ? List.of() : scopeValues);
         rule.setGroupAttributeList(List.of(normalized));
@@ -252,8 +323,18 @@ public class CohortService {
     /** Removes a bucket-level refinement, restoring the bucket to its undivided form. */
     @Transactional
     public void removeCohort(String signature) {
-        ruleRepository.findByInstitutionIdAndScopeSignature(tenant.currentId(), signature)
-                .ifPresent(ruleRepository::delete);
+        removeCohort(null, signature);
+    }
+
+    @Transactional
+    public void removeCohort(Long rosterBatchId, String signature) {
+        if (rosterBatchId != null) {
+            ruleRepository.findByInstitutionIdAndRosterBatchIdAndScopeSignature(tenant.currentId(), rosterBatchId, signature)
+                    .ifPresent(ruleRepository::delete);
+        } else {
+            ruleRepository.findByInstitutionIdAndScopeSignature(tenant.currentId(), signature)
+                    .ifPresent(ruleRepository::delete);
+        }
     }
 
     @Transactional(readOnly = true)
@@ -336,12 +417,21 @@ public class CohortService {
     /** Attribute keys available for configuring a cohort inside a bucket. */
     @Transactional(readOnly = true)
     public List<String> candidateAttributes(List<String> baseAttributes) {
-        List<Student> students = visibleStudents();
+        return candidateAttributes(baseAttributes, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> candidateAttributes(List<String> baseAttributes, Long rosterBatchId) {
+        List<Student> students = (rosterBatchId != null)
+                ? studentRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), rosterBatchId)
+                : visibleStudents();
         Set<String> keys = new LinkedHashSet<>();
         for (Student student : students) {
             keys.addAll(StudentAttributes.allPopulatedAttributes(student).keySet());
         }
-        keys.removeAll(baseAttributes);
+        if (baseAttributes != null) {
+            keys.removeAll(baseAttributes);
+        }
         keys.remove(StudentAttributes.NAME);
         return new ArrayList<>(keys);
     }

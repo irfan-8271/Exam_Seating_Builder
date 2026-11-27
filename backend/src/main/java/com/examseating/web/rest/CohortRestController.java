@@ -4,10 +4,12 @@ import com.examseating.dto.CohortOverview;
 import com.examseating.dto.CohortRequests;
 import com.examseating.dto.CohortView;
 import com.examseating.entity.ActivityLog;
+import com.examseating.entity.RosterBatch;
 import com.examseating.entity.SeatingAllocation;
 import com.examseating.entity.Student;
 import com.examseating.entity.StudentAttributes;
 import com.examseating.entity.User;
+import com.examseating.repository.RosterBatchRepository;
 import com.examseating.repository.SeatingAllocationRepository;
 import com.examseating.repository.StudentRepository;
 import com.examseating.service.ActivityLogService;
@@ -35,10 +37,12 @@ import java.util.Set;
 /**
  * Flat classmate bucket API.
  *
- * <p>The base classmate attributes are chosen once per Excel upload. Buckets
+ * <p>
+ * The base classmate attributes are chosen once per Excel upload. Buckets
  * are always derived from the live roster, so configuring a cohort inside a
  * bucket simply re-derives which flat bucket each student belongs to — no
- * student record is ever modified, lost, or duplicated.</p>
+ * student record is ever modified, lost, or duplicated.
+ * </p>
  */
 @RestController
 @RequestMapping("/api/v1/students/cohorts")
@@ -47,19 +51,31 @@ public class CohortRestController {
 
     private final CohortService cohortService;
     private final StudentRepository studentRepository;
+    private final RosterBatchRepository rosterBatchRepository;
     private final SeatingAllocationRepository allocationRepository;
     private final TenantSupport tenant;
     private final ActivityLogService activityLog;
 
-    /** GET /api/v1/students/cohorts — the flat buckets plus refinement candidates. */
+    /**
+     * GET /api/v1/students/cohorts — the flat buckets plus refinement candidates.
+     */
     @GetMapping
     @PreAuthorize("hasAnyRole('ADMIN', 'EXAM_CELL')")
     @Transactional(readOnly = true)
-    public CohortOverview overview() {
-        List<String> attributes = cohortService.baseClassmateAttributes();
+    public CohortOverview overview(@RequestParam(required = false) Long batchId) {
+        if (batchId != null) {
+            List<String> attributes = cohortService.baseClassmateAttributes(batchId);
+            List<Student> students = studentRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), batchId);
+            String batchName = rosterBatchRepository.findByIdAndInstitutionId(batchId, tenant.currentId())
+                    .map(RosterBatch::getName)
+                    .orElse(null);
+            List<CohortView> buckets = cohortService.deriveBuckets(students, attributes, batchId, batchName);
+            return new CohortOverview(attributes, buckets, cohortService.candidateAttributes(attributes, batchId));
+        }
         List<Student> students = cohortService.visibleStudents();
-        List<CohortView> buckets = cohortService.deriveBuckets(students, attributes);
-        return new CohortOverview(attributes, buckets, cohortService.candidateAttributes(attributes));
+        List<CohortView> buckets = cohortService.deriveMultiBatchBuckets(students);
+        List<String> attributes = cohortService.baseClassmateAttributes(null);
+        return new CohortOverview(attributes, buckets, cohortService.candidateAttributes(attributes, null));
     }
 
     /**
@@ -69,9 +85,12 @@ public class CohortRestController {
     @PreAuthorize("hasAnyRole('ADMIN', 'EXAM_CELL')")
     @Transactional(readOnly = true)
     public List<Map<String, Object>> members(
+            @RequestParam(required = false) Long batchId,
             @RequestParam(required = false) List<String> attributes,
             @RequestParam(required = false) List<String> values) {
-        List<String> baseAttributes = cohortService.baseClassmateAttributes();
+        List<String> baseAttributes = (attributes != null && !attributes.isEmpty())
+                ? attributes
+                : cohortService.baseClassmateAttributes(batchId);
         List<String> scopeValues = new ArrayList<>();
         if (values != null) {
             for (String value : values) {
@@ -79,6 +98,11 @@ public class CohortRestController {
             }
         }
         List<Student> members = cohortService.membersOf(baseAttributes, scopeValues);
+        if (batchId != null) {
+            members = members.stream()
+                    .filter(s -> batchId.equals(s.getRosterBatchId()))
+                    .toList();
+        }
         List<Map<String, Object>> out = new ArrayList<>();
         for (Student student : members) {
             Map<String, Object> row = new LinkedHashMap<>();
@@ -99,12 +123,20 @@ public class CohortRestController {
     @PreAuthorize("hasAnyRole('ADMIN', 'EXAM_CELL')")
     @Transactional(readOnly = true)
     public List<CohortView> preview(@RequestBody CohortRequests.PreviewCohortRequest request) {
-        List<String> attributes = cohortService.baseClassmateAttributes();
+        Long bId = request.batchId();
+        List<String> attributes = request.attributes() != null && !request.attributes().isEmpty()
+                ? request.attributes()
+                : cohortService.baseClassmateAttributes(bId);
+        List<Student> students = (bId != null)
+                ? studentRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), bId)
+                : cohortService.visibleStudents();
         return cohortService.previewRefinement(
-                cohortService.visibleStudents(),
+                students,
                 attributes,
                 normalizeValues(request.values()),
-                request.groupAttribute());
+                request.groupAttribute(),
+                bId,
+                null);
     }
 
     /**
@@ -115,13 +147,20 @@ public class CohortRestController {
     @PreAuthorize("hasAnyRole('ADMIN', 'EXAM_CELL')")
     @Transactional
     public List<CohortView> configure(@RequestBody CohortRequests.ConfigureCohortRequest request) {
-        List<String> attributes = cohortService.baseClassmateAttributes();
+        Long bId = request.batchId();
+        List<String> attributes = request.attributes() != null && !request.attributes().isEmpty()
+                ? request.attributes()
+                : cohortService.baseClassmateAttributes(bId);
         cohortService.configureCohort(
+                bId,
                 attributes,
                 normalizeValues(request.values()),
                 request.groupAttribute());
-        List<Student> students = cohortService.visibleStudents();
-        return cohortService.deriveBuckets(students, attributes);
+        if (bId != null) {
+            List<Student> students = studentRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), bId);
+            return cohortService.deriveBuckets(students, attributes, bId, null);
+        }
+        return cohortService.deriveMultiBatchBuckets(cohortService.visibleStudents());
     }
 
     /**
@@ -132,11 +171,18 @@ public class CohortRestController {
     @PreAuthorize("hasAnyRole('ADMIN', 'EXAM_CELL')")
     @Transactional
     public List<CohortView> removeRule(@RequestBody CohortRequests.DeleteCohortRequest request) {
-        List<String> attributes = cohortService.baseClassmateAttributes();
+        Long bId = request.batchId();
+        List<String> attributes = request.attributes() != null && !request.attributes().isEmpty()
+                ? request.attributes()
+                : cohortService.baseClassmateAttributes(bId);
         String signature = com.examseating.entity.CohortRule.signatureOf(
                 attributes, normalizeValues(request.values()));
-        cohortService.removeCohort(signature);
-        return cohortService.deriveBuckets(cohortService.visibleStudents(), attributes);
+        cohortService.removeCohort(bId, signature);
+        if (bId != null) {
+            List<Student> students = studentRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), bId);
+            return cohortService.deriveBuckets(students, attributes, bId, null);
+        }
+        return cohortService.deriveMultiBatchBuckets(cohortService.visibleStudents());
     }
 
     /**
@@ -169,7 +215,8 @@ public class CohortRestController {
         activityLog.record(ActivityLog.Type.PLAN_CHANGE, (User) null,
                 "Deleted %d student(s) from cohort '%s'".formatted(
                         members.size(),
-                        cohortService.labelFor(attributes, values, values.stream().anyMatch(v -> v == null || v.isBlank()))));
+                        cohortService.labelFor(attributes, values,
+                                values.stream().anyMatch(v -> v == null || v.isBlank()))));
         return ResponseEntity.ok(java.util.Map.of("deleted", members.size()));
     }
 

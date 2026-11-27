@@ -33,6 +33,22 @@ public interface SeatingAllocationRepository extends JpaRepository<SeatingAlloca
     int deleteByBenchRoomId(@Param("roomId") Long roomId);
 
     List<SeatingAllocation> findByScopeKey(String scopeKey);
+
+    @Modifying
+    @Transactional
+    @Query("delete from SeatingAllocation a where a.student.id in (select s.id from Student s where s.rosterBatchId = :batchId)")
+    int deleteByStudentRosterBatchId(@Param("batchId") Long batchId);
+
+    @Modifying
+    @Transactional
+    @Query("delete from SeatingAllocation a where a.student in :students")
+    int deleteAllByStudentIn(@Param("students") java.util.Collection<com.examseating.entity.Student> students);
+
+    @Modifying
+    @Transactional
+    @Query("delete from SeatingAllocation a where a.student.id = :studentId")
+    int deleteByStudentId(@Param("studentId") Long studentId);
+
     /** Removes every seat assignment of one institution. */
     @Modifying
     @Transactional

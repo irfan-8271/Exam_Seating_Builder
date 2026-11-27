@@ -74,32 +74,56 @@ public class StudentIdentityService {
 
     @Transactional(readOnly = true)
     public Optional<StudentIdentityScheme> currentScheme() {
-        return schemeRepository.findByInstitutionId(tenant.currentId());
+        return currentScheme((Long) null);
+    }
+
+    @Transactional(readOnly = true)
+    public Optional<StudentIdentityScheme> currentScheme(Long rosterBatchId) {
+        Long instId = tenant.currentId();
+        if (rosterBatchId != null) {
+            return schemeRepository.findByInstitutionIdAndRosterBatchId(instId, rosterBatchId);
+        }
+        return schemeRepository.findByInstitutionId(instId);
     }
 
     @Transactional(readOnly = true)
     public List<String> currentAttributes() {
-        return currentScheme().map(StudentIdentityScheme::attributeList).orElseGet(List::of);
+        return currentAttributes((Long) null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> currentAttributes(Long rosterBatchId) {
+        return currentScheme(rosterBatchId).map(StudentIdentityScheme::attributeList).orElseGet(List::of);
     }
 
     @Transactional(readOnly = true)
     public List<String> currentClassmateAttributes() {
-        return currentScheme().map(StudentIdentityScheme::classmateAttributeList).orElseGet(List::of);
+        return currentClassmateAttributes((Long) null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<String> currentClassmateAttributes(Long rosterBatchId) {
+        return currentScheme(rosterBatchId).map(StudentIdentityScheme::classmateAttributeList).orElseGet(List::of);
     }
 
     @Transactional(readOnly = true)
     public String currentScopeAttribute() {
-        return currentScheme().map(StudentIdentityScheme::getScopeAttribute).orElse(null);
+        return currentScopeAttribute((Long) null);
+    }
+
+    @Transactional(readOnly = true)
+    public String currentScopeAttribute(Long rosterBatchId) {
+        return currentScheme(rosterBatchId).map(StudentIdentityScheme::getScopeAttribute).orElse(null);
     }
 
     @Transactional
     public StudentIdentityScheme saveScheme(String label, List<String> attributes) {
-        return saveScheme(label, attributes, null, null, null);
+        return saveScheme(null, label, attributes, null, null, null);
     }
 
     @Transactional
     public StudentIdentityScheme saveScheme(String label, List<String> attributes, List<String> classmateAttributes) {
-        return saveScheme(label, attributes, null, classmateAttributes, null);
+        return saveScheme(null, label, attributes, null, classmateAttributes, null);
     }
 
     @Transactional
@@ -107,15 +131,25 @@ public class StudentIdentityService {
                                             List<String> attributes,
                                             String displayAttribute,
                                             List<String> classmateAttributes) {
-        return saveScheme(label, attributes, displayAttribute, classmateAttributes, null);
+        return saveScheme(null, label, attributes, displayAttribute, classmateAttributes, null);
+    }
+
+    @Transactional
+    public StudentIdentityScheme saveScheme(String label,
+                                            List<String> attributes,
+                                            String displayAttribute,
+                                            List<String> classmateAttributes,
+                                            String scopeAttribute) {
+        return saveScheme(null, label, attributes, displayAttribute, classmateAttributes, scopeAttribute);
     }
 
     /**
-     * Validates against existing students, atomically re-keys all students on
-     * file, and persists the updated {@link StudentIdentityScheme}.
+     * Validates against existing students in the batch (or across institution if null),
+     * atomically re-keys students, and persists the updated {@link StudentIdentityScheme}.
      */
     @Transactional
-    public StudentIdentityScheme saveScheme(String label,
+    public StudentIdentityScheme saveScheme(Long rosterBatchId,
+                                            String label,
                                             List<String> attributes,
                                             String displayAttribute,
                                             List<String> classmateAttributes,
@@ -132,7 +166,9 @@ public class StudentIdentityService {
         }
 
         if (studentRepository != null) {
-            List<Student> existing = tenant.visible(studentRepository.findAll());
+            List<Student> existing = (rosterBatchId != null)
+                    ? studentRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), rosterBatchId)
+                    : tenant.visible(studentRepository.findAll());
             if (!existing.isEmpty()) {
                 Map<String, Student> seen = new LinkedHashMap<>();
                 Map<Long, String> recomputed = new LinkedHashMap<>();
@@ -185,10 +221,14 @@ public class StudentIdentityService {
             }
         }
 
-        StudentIdentityScheme scheme = schemeRepository.findByInstitutionId(tenant.currentId())
-                .orElseGet(StudentIdentityScheme::new);
+        StudentIdentityScheme scheme = (rosterBatchId != null)
+                ? schemeRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), rosterBatchId)
+                        .orElseGet(StudentIdentityScheme::new)
+                : schemeRepository.findByInstitutionId(tenant.currentId())
+                        .orElseGet(StudentIdentityScheme::new);
         List<String> previousKeys = scheme.attributeList();
         scheme.setInstitutionId(tenant.currentId());
+        scheme.setRosterBatchId(rosterBatchId);
         if (label != null && !label.isBlank()) {
             scheme.setLabel(label.trim());
         } else if (!keys.equals(previousKeys)) {
@@ -207,9 +247,11 @@ public class StudentIdentityService {
             List<String> previousClassmates = scheme.classmateAttributeList();
             scheme.setClassmateAttributeList(classmateKeys);
             if (!previousClassmates.equals(classmateKeys) && cohortRuleRepository != null) {
-                // Bucket-level refinements are keyed by the base classmate
-                // attributes, so changing the base rule invalidates them.
-                cohortRuleRepository.deleteByInstitutionId(tenant.currentId());
+                if (rosterBatchId != null) {
+                    cohortRuleRepository.deleteByInstitutionIdAndRosterBatchId(tenant.currentId(), rosterBatchId);
+                } else {
+                    cohortRuleRepository.deleteByInstitutionId(tenant.currentId());
+                }
             }
         }
         if (scopeAttribute != null) {
@@ -226,6 +268,11 @@ public class StudentIdentityService {
 
     @Transactional
     public void recordColumnLabels(Map<String, String> labels) {
+        recordColumnLabels(null, labels);
+    }
+
+    @Transactional
+    public void recordColumnLabels(Long rosterBatchId, Map<String, String> labels) {
         if (labels == null || labels.isEmpty()) {
             return;
         }
@@ -242,7 +289,7 @@ public class StudentIdentityService {
         if (studentRepository == null) {
             return;
         }
-        schemeRepository.findByInstitutionId(tenant.currentId()).ifPresent(scheme -> {
+        currentScheme(rosterBatchId).ifPresent(scheme -> {
             scheme.mergeColumnLabels(labels);
             schemeRepository.save(scheme);
         });
@@ -310,10 +357,17 @@ public class StudentIdentityService {
     /** Inspects the live student dataset schema, unique ID options, classmate cohorts, and scope values. */
     @Transactional(readOnly = true)
     public RosterSchemaView inspectSchema() {
+        return inspectSchema(null);
+    }
+
+    @Transactional(readOnly = true)
+    public RosterSchemaView inspectSchema(Long rosterBatchId) {
         List<Student> students = studentRepository == null
                 ? List.of()
-                : tenant.visible(studentRepository.findAll());
-        Optional<StudentIdentityScheme> optScheme = currentScheme();
+                : (rosterBatchId != null
+                        ? studentRepository.findByInstitutionIdAndRosterBatchId(tenant.currentId(), rosterBatchId)
+                        : tenant.visible(studentRepository.findAll()));
+        Optional<StudentIdentityScheme> optScheme = currentScheme(rosterBatchId);
         Long instKey = tenant.currentId() == null ? -1L : tenant.currentId();
         Map<String, String> savedLabels = new LinkedHashMap<>(
                 recentColumnLabels.getOrDefault(instKey, Map.of()));

@@ -6,10 +6,10 @@ import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
-import jakarta.persistence.UniqueConstraint;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -51,8 +51,10 @@ import java.util.List;
  */
 @Entity
 @Table(name = "cohort_rules",
-       uniqueConstraints = @UniqueConstraint(name = "uk_cohort_rule_institution_scope",
-               columnNames = {"institution_id", "scope_signature"}))
+       indexes = {
+           @Index(name = "idx_cohort_rule_institution", columnList = "institution_id"),
+           @Index(name = "idx_cohort_rule_batch", columnList = "roster_batch_id")
+       })
 @Getter
 @Setter
 @NoArgsConstructor
@@ -68,6 +70,9 @@ public class CohortRule implements TenantScoped {
 
     @Column(name = "institution_id")
     private Long institutionId;
+
+    @Column(name = "roster_batch_id")
+    private Long rosterBatchId;
 
     /** Comma-separated normalized attribute keys identifying the refined bucket. */
     @Size(max = 255)

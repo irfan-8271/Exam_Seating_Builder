@@ -23,7 +23,19 @@ public record CohortView(
         int count,
         boolean refined,
         String groupAttribute,
-        List<String> missing) {
+        List<String> missing,
+        Long batchId,
+        String batchName) {
+
+    public CohortView(String label,
+                      List<String> values,
+                      List<String> attributes,
+                      int count,
+                      boolean refined,
+                      String groupAttribute,
+                      List<String> missing) {
+        this(label, values, attributes, count, refined, groupAttribute, missing, null, null);
+    }
 
     @JsonGetter("isMiscellaneous")
     public boolean isMiscellaneous() {

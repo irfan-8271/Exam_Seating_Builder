@@ -42,9 +42,10 @@ import java.util.Map;
  */
 @Entity
 @Table(name = "students",
-       uniqueConstraints = @UniqueConstraint(name = "uk_students_identity",
-               columnNames = {"institution_id", "identity_key"}),
-       indexes = @Index(name = "idx_students_institution", columnList = "institution_id"))
+       indexes = {
+           @Index(name = "idx_students_institution", columnList = "institution_id"),
+           @Index(name = "idx_students_batch", columnList = "roster_batch_id")
+       })
 @Getter
 @Setter
 @NoArgsConstructor
@@ -61,6 +62,10 @@ public class Student implements TenantScoped {
     /** Owning institution; null on rows written in open/default-tenant mode. */
     @Column(name = "institution_id")
     private Long institutionId;
+
+    /** Owning roster batch, or null if unassigned/legacy. */
+    @Column(name = "roster_batch_id")
+    private Long rosterBatchId;
 
     @NotBlank(message = "Name is required")
     @Size(max = 100)

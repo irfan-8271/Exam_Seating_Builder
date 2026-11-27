@@ -46,8 +46,9 @@ export function CohortBuckets({
     setError(null)
     try {
       const result = await cohortApi.remove({
-        attributes: overview.attributes,
+        attributes: bucket.attributes || overview.attributes,
         values: bucket.values,
+        batchId: bucket.batchId,
       })
       setNotice(`Removed ${result?.deleted ?? bucket.count} student(s) from "${bucket.label}".`)
       setExpanded((prev) => {
@@ -69,8 +70,9 @@ export function CohortBuckets({
     setError(null)
     try {
       await cohortApi.removeRule({
-        attributes: overview.attributes,
+        attributes: bucket.attributes || overview.attributes,
         values: bucket.values,
+        batchId: bucket.batchId,
       })
       setNotice(`"${bucket.label}" is no longer split further.`)
       await onRefresh?.()
@@ -91,7 +93,7 @@ export function CohortBuckets({
     )
   }
 
-  const misc = buckets.find((b) => b.isMiscellaneous)
+  const misc = buckets.filter((b) => b.isMiscellaneous)
   const regular = buckets.filter((b) => !b.isMiscellaneous)
 
   const renderBucket = (bucket) => {
@@ -109,6 +111,11 @@ export function CohortBuckets({
               {isOpen ? '▾' : '▸'}
             </span>
             <span className="cohort-bucket__label">{bucket.label}</span>
+            {bucket.batchName && (
+              <Badge tone="neutral">
+                {bucket.batchName}
+              </Badge>
+            )}
             <Badge tone={bucket.isMiscellaneous ? 'warning' : 'info'}>
               {bucket.count} student{bucket.count === 1 ? '' : 's'}
             </Badge>
@@ -165,7 +172,7 @@ export function CohortBuckets({
       {error && <Alert tone="error">{error}</Alert>}
       {notice && <Alert tone="success">{notice}</Alert>}
       {regular.map(renderBucket)}
-      {misc && renderBucket(misc)}
+      {misc.map(renderBucket)}
       {configuring && (
         <ConfigureCohortDialog
           bucket={configuring}
@@ -203,7 +210,12 @@ function ConfigureCohortDialog({ bucket, attributes, candidates, titleMap, onClo
     setLoading(true)
     setError(null)
     cohortApi
-      .preview({ attributes, values: bucket.values, groupAttribute: attribute })
+      .preview({
+        attributes: bucket.attributes || attributes,
+        values: bucket.values,
+        groupAttribute: attribute,
+        batchId: bucket.batchId,
+      })
       .then((result) => {
         if (!cancelled) setPreview(result)
       })
@@ -216,13 +228,18 @@ function ConfigureCohortDialog({ bucket, attributes, candidates, titleMap, onClo
     return () => {
       cancelled = true
     }
-  }, [attribute, attributes, bucket.values])
+  }, [attribute, attributes, bucket.values, bucket.batchId])
 
   async function apply() {
     setBusy(true)
     setError(null)
     try {
-      await cohortApi.configure({ attributes, values: bucket.values, groupAttribute: attribute })
+      await cohortApi.configure({
+        attributes: bucket.attributes || attributes,
+        values: bucket.values,
+        groupAttribute: attribute,
+        batchId: bucket.batchId,
+      })
       await onApplied()
     } catch (failure) {
       setError(failure.message)

@@ -678,16 +678,14 @@ public class SeatingService {
         if (keys.isEmpty()) {
             return "Unspecified";
         }
-        if (keys.size() == 1) {
-            String v = blankToNull(StudentAttributes.value(student, keys.get(0)));
-            return v != null ? v : "Unspecified";
+        List<String> present = keys.stream()
+                .map(k -> blankToNull(StudentAttributes.value(student, k)))
+                .filter(Objects::nonNull)
+                .toList();
+        if (present.isEmpty()) {
+            return "Unspecified";
         }
-        return keys.stream()
-                .map(k -> {
-                    String v = blankToNull(StudentAttributes.value(student, k));
-                    return v != null ? v : "Unspecified";
-                })
-                .collect(Collectors.joining(" · "));
+        return String.join(" · ", present);
     }
 
     private static List<Student> applyCategoryFilter(List<Student> source,

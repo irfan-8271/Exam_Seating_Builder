@@ -85,6 +85,30 @@ function categoryLabelOf(student, rawFilterAttr) {
     .join(' · ')
 }
 
+function studentMatchesGroup(student, group) {
+  if (!student || !group) return false
+  if (group.batchId && student.rosterBatchId && String(group.batchId) !== String(student.rosterBatchId)) {
+    return false
+  }
+  if (group.isMiscellaneous) {
+    if (group.missing && group.missing.length > 0) {
+      return group.missing.some((attr) => !readAttr(student, attr).trim())
+    }
+    return false
+  }
+  const attrs = group.attributes || []
+  const vals = group.values || []
+  if (attrs.length > 0 && vals.length > 0 && attrs.length === vals.length) {
+    for (let i = 0; i < attrs.length; i++) {
+      const studentVal = readAttr(student, attrs[i]).trim().toLowerCase()
+      const bucketVal = String(vals[i] ?? '').trim().toLowerCase()
+      if (studentVal !== bucketVal) return false
+    }
+    return true
+  }
+  return false
+}
+
 export default function GeneratePage() {
   const navigate = useNavigate()
   const [rooms, setRooms] = useState([])
@@ -176,9 +200,13 @@ export default function GeneratePage() {
           }
         }
 
-        // Categories now come from the institution's flat classmate buckets, so the
-        // categorization attribute is simply the base classmate attribute set.
-        const cohortAttributes = (cohortSnap?.attributes || []).map((k) => normalizeKey(k)).filter(Boolean)
+        // Categories come from the institution's flat classmate buckets (base attributes + any bucket refinements).
+        const allCohortAttrs = new Set()
+        ;(cohortSnap?.attributes || []).forEach((k) => allCohortAttrs.add(normalizeKey(k)))
+        ;(cohortSnap?.buckets || []).forEach((b) => {
+          (b.attributes || []).forEach((k) => allCohortAttrs.add(normalizeKey(k)))
+        })
+        const cohortAttributes = Array.from(allCohortAttrs).filter(Boolean)
         if (cohortAttributes.length > 0) {
           setFilterAttribute(cohortAttributes.join('+'))
         } else if (resolvedGroupKeys.length > 0) {
@@ -252,7 +280,23 @@ export default function GeneratePage() {
     const nonUnique = availableAttributes.filter((a) => !a.unique)
     const baseCols = nonUnique.length > 0 ? nonUnique : availableAttributes
     const options = []
-    if (groupKeys.length > 1) {
+
+    const allCohortAttrs = new Set()
+    ;(cohortOverview?.attributes || []).forEach((k) => allCohortAttrs.add(normalizeKey(k)))
+    ;(cohortOverview?.buckets || []).forEach((b) => {
+      (b.attributes || []).forEach((k) => allCohortAttrs.add(normalizeKey(k)))
+    })
+    const cohortAttrList = Array.from(allCohortAttrs).filter(Boolean)
+    if (cohortAttrList.length > 1) {
+      const compositeKey = cohortAttrList.join('+')
+      const compositeTitle = cohortAttrList
+        .map((k) => titleByKey.get(k) || humanizeKey(k))
+        .join(' + ')
+      options.push({
+        value: compositeKey,
+        label: `${compositeTitle} (Classmate Cohorts)`,
+      })
+    } else if (groupKeys.length > 1) {
       const compositeKey = groupKeys.join('+')
       const compositeTitle = groupKeys
         .map((k) => titleByKey.get(k) || humanizeKey(k))
@@ -271,7 +315,7 @@ export default function GeneratePage() {
       })
     })
     return options
-  }, [availableAttributes, groupKeys, titleByKey])
+  }, [availableAttributes, groupKeys, titleByKey, cohortOverview])
 
   // Ensure filterAttribute stays valid if options initialize after render
   useEffect(() => {
@@ -309,35 +353,33 @@ export default function GeneratePage() {
   const categoryGroups = useMemo(() => {
     const buckets = cohortOverview?.buckets || []
     if (!buckets.length) return []
+    const baseAttrs = (cohortOverview?.attributes || []).map((k) => normalizeKey(k))
+    const mapped = buckets.map((b) => ({
+      label: b.label,
+      count: b.count,
+      values: b.values || [],
+      attributes: b.attributes && b.attributes.length > 0
+        ? b.attributes.map((k) => normalizeKey(k))
+        : baseAttrs,
+      isMiscellaneous: b.isMiscellaneous,
+      missing: b.missing || [],
+      batchId: b.batchId,
+      batchName: b.batchName,
+    }))
     if (!scopeAttribute || !scopeValue || roundScopedStudents.length === 0) {
-      return buckets.map((b) => ({
-        label: b.label,
-        count: b.count,
-        values: b.values,
-        isMiscellaneous: b.isMiscellaneous,
-        missing: b.missing || [],
-      }))
+      return mapped
     }
     // Recount the buckets against the round-scoped students.
-    const scoped = roundScopedStudents
-    const byKey = new Map()
-    scoped.forEach((s) => {
-      const label = categoryLabelOf(s, filterAttribute)
-      byKey.set(label, (byKey.get(label) || 0) + 1)
-    })
-    return buckets
+    return mapped
       .map((b) => {
-        const count = byKey.get(b.label) || 0
+        const count = roundScopedStudents.filter((s) => studentMatchesGroup(s, b)).length
         return {
-          label: b.label,
+          ...b,
           count,
-          values: b.values,
-          isMiscellaneous: b.isMiscellaneous,
-          missing: b.missing || [],
         }
       })
       .filter((b) => b.count > 0)
-  }, [cohortOverview, scopeAttribute, scopeValue, roundScopedStudents, filterAttribute])
+  }, [cohortOverview, scopeAttribute, scopeValue, roundScopedStudents])
 
   const visibleCategoryGroups = useMemo(() => {
     const q = categorySearch.trim().toLowerCase()
@@ -376,7 +418,7 @@ export default function GeneratePage() {
 
   // Final list of students selected for seating generation
   const inScopeStudents = useMemo(() => {
-    if (!filterAttribute || categoryGroups.length === 0) {
+    if (categoryGroups.length === 0) {
       return roundScopedStudents
     }
     if (selectedCategories === null) {
@@ -385,13 +427,19 @@ export default function GeneratePage() {
     if (effectiveSelectedCategories.length === 0) {
       return []
     }
-    return roundScopedStudents.filter((s) =>
-      selectedCategorySet.has(categoryLabelOf(s, filterAttribute).toLowerCase()),
+    const selectedGroupObjects = categoryGroups.filter((g) =>
+      selectedCategorySet.has(g.label.toLowerCase()),
     )
+    return roundScopedStudents.filter((student) => {
+      if (selectedGroupObjects.some((group) => studentMatchesGroup(student, group))) {
+        return true
+      }
+      return selectedCategorySet.has(categoryLabelOf(student, filterAttribute).toLowerCase())
+    })
   }, [
     roundScopedStudents,
     filterAttribute,
-    categoryGroups.length,
+    categoryGroups,
     selectedCategories,
     effectiveSelectedCategories.length,
     selectedCategorySet,
@@ -931,7 +979,7 @@ export default function GeneratePage() {
                     effectiveSelectedCategories.includes(group.label)
                   return (
                     <label
-                      key={group.label}
+                      key={group.label + (group.batchId ? `-${group.batchId}` : '')}
                       className={`selection-tile ${
                         checked ? 'selection-tile--selected' : ''
                       } ${group.isMiscellaneous ? 'selection-tile--warning' : ''}`}
@@ -944,6 +992,11 @@ export default function GeneratePage() {
                       <div className="selection-tile__body">
                         <div className="selection-tile__title">
                           {group.label}
+                          {group.batchName && (
+                            <Badge tone="neutral" style={{ marginLeft: 6 }}>
+                              {group.batchName}
+                            </Badge>
+                          )}
                           {group.isMiscellaneous && (
                             <Badge tone="warning"> needs attention</Badge>
                           )}

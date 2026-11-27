@@ -89,6 +89,8 @@ export const studentApi = {
   clearAll: () => api.delete('/api/v1/students'),
   identity: () => api.get('/api/v1/students/identity'),
   schema: () => api.get('/api/v1/students/schema'),
+  batches: () => api.get('/api/v1/students/batches'),
+  deleteBatch: (id) => api.delete(`/api/v1/students/batches/${id}`),
   saveIdentity: (body) => api.put('/api/v1/students/identity', body),
   clearIdentity: () => api.delete('/api/v1/students/identity'),
   preview: (file) => {
@@ -96,9 +98,12 @@ export const studentApi = {
     form.append('file', file)
     return api.upload('/api/v1/students/imports/preview', form)
   },
-  import: (file, identityAttributes, classmateAttributes, scopeAttribute) => {
+  import: (file, identityAttributes, classmateAttributes, scopeAttribute, batchName) => {
     const form = new FormData()
     form.append('file', file)
+    if (batchName) {
+      form.append('batchName', batchName)
+    }
     if (identityAttributes && identityAttributes.length) {
       form.append('identityAttributes', identityAttributes.join(','))
     }
@@ -113,9 +118,10 @@ export const studentApi = {
 }
 
 export const cohortApi = {
-  overview: () => api.get('/api/v1/students/cohorts'),
-  members: (attributes, values) => {
+  overview: (batchId) => api.get(`/api/v1/students/cohorts${batchId ? `?batchId=${batchId}` : ''}`),
+  members: (attributes, values, batchId) => {
     const params = new URLSearchParams()
+    if (batchId) params.append('batchId', batchId)
     ;(attributes || []).forEach((a) => params.append('attributes', a))
     ;(values || []).forEach((v) => params.append('values', v))
     const qs = params.toString()

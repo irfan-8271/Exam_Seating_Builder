@@ -16,13 +16,17 @@ import java.util.List;
  * @param notes     what the importer decided along the way (for example
  *                  which attributes identified the students)
  */
-public record ImportResult(int totalRows, int imported, List<String> errors, List<String> notes) {
+public record ImportResult(int totalRows, int imported, List<String> errors, List<String> notes, Long batchId, String batchName) {
 
     public static ImportResult of(int totalRows, int imported, List<String> errors) {
-        return new ImportResult(totalRows, imported, List.copyOf(errors), List.of());
+        return new ImportResult(totalRows, imported, List.copyOf(errors), List.of(), null, null);
     }
 
     public static ImportResult of(int totalRows, int imported, List<String> errors, List<String> notes) {
-        return new ImportResult(totalRows, imported, List.copyOf(errors), List.copyOf(notes));
+        return new ImportResult(totalRows, imported, List.copyOf(errors), List.copyOf(notes), null, null);
+    }
+
+    public static ImportResult of(int totalRows, int imported, List<String> errors, List<String> notes, Long batchId, String batchName) {
+        return new ImportResult(totalRows, imported, List.copyOf(errors), List.copyOf(notes), batchId, batchName);
     }
 }

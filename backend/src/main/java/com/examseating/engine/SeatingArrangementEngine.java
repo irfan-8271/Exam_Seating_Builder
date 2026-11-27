@@ -1105,6 +1105,22 @@ public class SeatingArrangementEngine {
      * be present on both students and equal.</p>
      */
     private static boolean keyConflicts(Student a, Student b, SeatingConfig config) {
+        if (a == null || b == null) {
+            return false;
+        }
+        // Cross-batch conflict handling: students from different batches do not conflict
+        // unless they share a cross-cutting subject / paper code.
+        if (a.getRosterBatchId() != null && b.getRosterBatchId() != null
+                && !a.getRosterBatchId().equals(b.getRosterBatchId())) {
+            String subjA = StudentAttributes.value(a, "subjectcode");
+            String subjB = StudentAttributes.value(b, "subjectcode");
+            if (subjA != null && !subjA.isBlank() && subjB != null && !subjB.isBlank()
+                    && attrEquals(subjA, subjB)) {
+                return true;
+            }
+            return false;
+        }
+
         List<StudentAttribute> key = config.effectiveGroupKey();
         if (key == null || key.isEmpty()) {
             return false;
